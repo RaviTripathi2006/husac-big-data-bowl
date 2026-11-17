@@ -1,0 +1,8 @@
+# raw competition data (2.2 GB; individual files exceed GitHub's 100 MB limit)
+data/
+# derived data, checkpoints, results (regenerable; FREEZE.json + runs.md ARE committed)
+work/
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store

@@ -1,0 +1,17 @@
+# Pipeline (src/)
+duckdb>=1.1          # reads the tracking CSVs
+pandas>=2.2
+pyarrow>=16          # parquet files in work/interim
+numpy>=1.26
+scipy>=1.13          # Savitzky-Golay smoothing, clustering, Hungarian matching
+torch>=2.4           # the transformer (uses Apple-silicon MPS when available)
+
+# Notebooks (notebooks/route_viz.ipynb, notebooks/te_practice.ipynb)
+matplotlib>=3.8      # all charts and animations
+pillow>=10           # writes the GIF animations
+ipython>=8           # IPython.display (HTML / GIF output)
+ipykernel>=6         # Jupyter / VS Code notebook kernel
+nbconvert>=7         # optional: run a notebook headless (jupyter nbconvert --execute)
+
+# Tests
+pytest>=8
