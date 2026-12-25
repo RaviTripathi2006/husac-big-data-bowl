@@ -18,7 +18,9 @@ FROZEN_FILES = ("idea.md", "src/config.py", "src/features.py", "src/data.py", "s
 
 
 def snapshot():
-    paths = [C.ROOT / f for f in FROZEN_FILES] + [C.MODELS / f"final_seed{s}.pt" for s in C.FINAL_SEEDS]
+    paths = [C.ROOT / f for f in FROZEN_FILES] + [
+        C.MODELS / f"{pref}{s}.pt" for pref in C.ENSEMBLE_PREFIXES for s in C.FINAL_SEEDS
+    ]
     paths.append(C.MODELS / "selection.json")
     missing = [str(p) for p in paths if not p.exists()]
     if missing:

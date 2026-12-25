@@ -9,6 +9,7 @@ from scipy.signal import savgol_filter
 from . import config as C
 
 FEATURE_NAMES = ("x", "y", "vx", "vy", "speed", "a_tan", "a_norm", "turn_rate", "head_x", "head_y", "t")
+FEATURE_NAMES_JERK = FEATURE_NAMES + ("j_tan", "j_norm", "curv")
 KIN_NAMES = ("max_speed", "t_to_5ydps", "max_decel", "max_lat_acc", "speed_1s", "speed_2s", "speed_end", "path_len")
 
 
@@ -25,6 +26,19 @@ def smooth(xy):
     vel = savgol_filter(xy, deriv=1, delta=C.DT, **kw)
     acc = savgol_filter(xy, deriv=2, delta=C.DT, **kw)
     return pos, vel, acc
+
+
+def smooth_jerk(xy):
+    """Savitzky-Golay (window=7, poly=3) fit -> (pos, vel, acc, jerk), each (n, 2), yards / s^k units."""
+    xy = np.asarray(xy, dtype=np.float64)
+    w = min(C.SG_JERK_WINDOW, len(xy) if len(xy) % 2 == 1 else len(xy) - 1)
+    p = min(C.SG_JERK_POLY, w - 1)
+    kw = dict(window_length=w, polyorder=p, axis=0, mode="interp")
+    pos = savgol_filter(xy, deriv=0, **kw)
+    vel = savgol_filter(xy, deriv=1, delta=C.DT, **kw)
+    acc = savgol_filter(xy, deriv=2, delta=C.DT, **kw)
+    jerk = savgol_filter(xy, deriv=3, delta=C.DT, **kw) if p >= 3 else np.zeros_like(xy)
+    return pos, vel, acc, jerk
 
 
 def find_onset(speed, search_start, search_end):
@@ -108,7 +122,40 @@ def window_features(pos, vel, acc, onset, length, mirror=False, extra_rot=0.0):
     return feats.astype(np.float32)
 
 
-def make_example(xy, onset, rng=None, augment=False, mirror=False):
+def window_features_jerk(pos, vel, acc, jerk, onset, length, mirror=False, extra_rot=0.0):
+    """Canonicalize one window and build the (length, 14) feature matrix with jerk and curvature."""
+    o, L = int(onset), int(length)
+    p = pos[o:o + L] - pos[o]
+    d = p[min(C.ROT_FRAMES, L - 1)]
+    if np.hypot(d[0], d[1]) < C.MIN_ROT_DISP:
+        return None
+    th = np.arctan2(d[1], d[0]) + extra_rot
+    c, s = np.cos(th), np.sin(th)
+    rot = np.array([[c, s], [-s, c]])
+    p = p @ rot.T
+    v = vel[o:o + L] @ rot.T
+    a = acc[o:o + L] @ rot.T
+    j = jerk[o:o + L] @ rot.T
+    if mirror:
+        p[:, 1] *= -1
+        v[:, 1] *= -1
+        a[:, 1] *= -1
+        j[:, 1] *= -1
+    sp = np.hypot(v[:, 0], v[:, 1])
+    den = np.maximum(sp, C.SPEED_FLOOR)
+    a_tan = (v[:, 0] * a[:, 0] + v[:, 1] * a[:, 1]) / den
+    a_norm = (v[:, 0] * a[:, 1] - v[:, 1] * a[:, 0]) / den
+    j_tan = np.clip((v[:, 0] * j[:, 0] + v[:, 1] * j[:, 1]) / den, -C.JERK_CLIP, C.JERK_CLIP)
+    j_norm = np.clip((v[:, 0] * j[:, 1] - v[:, 1] * j[:, 0]) / den, -C.JERK_CLIP, C.JERK_CLIP)
+    turn = np.clip(a_norm / np.maximum(sp, C.TURN_SPEED_FLOOR), -C.TURN_CLIP, C.TURN_CLIP)
+    curv = np.clip(a_norm / np.maximum(sp * sp, 1.0), -C.CURV_CLIP, C.CURV_CLIP)
+    t = np.arange(L) * C.DT
+    feats = np.stack([p[:, 0], p[:, 1], v[:, 0], v[:, 1], sp, a_tan, a_norm, turn,
+                      v[:, 0] / den, v[:, 1] / den, t, j_tan, j_norm, curv], 1)
+    return feats.astype(np.float32)
+
+
+def make_example(xy, onset, rng=None, augment=False, mirror=False, jerk=False):
     """Raw positions + deterministic onset -> features. augment=True applies the §5.1 training augmentations."""
     xy = np.asarray(xy, dtype=np.float64)
     n = len(xy)
@@ -123,6 +170,9 @@ def make_example(xy, onset, rng=None, augment=False, mirror=False):
         L = int(min(rng.integers(C.AUG_MIN_LEN, C.WINDOW + 1), n - o))
         mirror = bool(rng.random() < C.AUG_MIRROR_P)
         rot = float(np.deg2rad(rng.uniform(-C.AUG_ROT_DEG, C.AUG_ROT_DEG)))
+    if jerk:
+        pos, vel, acc, jk = smooth_jerk(xy)
+        return window_features_jerk(pos, vel, acc, jk, o, L, mirror=mirror, extra_rot=rot)
     pos, vel, acc = smooth(xy)
     return window_features(pos, vel, acc, o, L, mirror=mirror, extra_rot=rot)
 

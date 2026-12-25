@@ -115,3 +115,45 @@ def test_one_training_step_end_to_end():
     from src.model import embed_routes
     E = embed_routes(model, rs, np.arange(10), stats, torch.device("cpu"))
     assert E.shape == (10, C.EMB_DIM) and np.allclose(np.linalg.norm(E, axis=1), 1, atol=1e-5)
+
+
+def test_ecapa_shapes_padding_invariance_and_checkpoint(tmp_path):
+    from src.model import ECAPARouteNet, load_checkpoint, save_checkpoint
+    torch.manual_seed(0)
+    m = ECAPARouteNet().eval()
+    assert sum(p.numel() for p in m.parameters()) < 1_000_000
+    x = torch.randn(3, C.WINDOW, C.N_FEAT_JERK)
+    mask = torch.ones(3, C.WINDOW, dtype=torch.bool)
+    mask[1, 18:] = False
+    z = m(x, mask)
+    assert z.shape == (3, C.EMB_DIM)
+    assert torch.allclose(z.norm(dim=1), torch.ones(3), atol=1e-5)
+    x2 = x.clone()
+    x2[1, 18:] = 99.0
+    assert torch.allclose(m(x2, mask)[1], z[1], atol=1e-5)
+    ckpt = tmp_path / "ecapa.pt"
+    save_checkpoint(ckpt, m, {"mean": np.zeros(C.N_FEAT_JERK), "std": np.ones(C.N_FEAT_JERK)}, {"tag": "ecapa"})
+    m2, _ = load_checkpoint(ckpt, torch.device("cpu"))
+    assert isinstance(m2, ECAPARouteNet)
+    assert torch.allclose(m2(x, mask), z, atol=1e-6)
+
+
+def test_pos_stratified_pk_sampler():
+    rs = _synthetic_routeset(n_players=16, per_type=4)
+    rs.meta["nfl_position"] = np.where(rs.meta["nfl_id"] < 108, "WR", "TE")
+    rs.meta["game_id"] = np.arange(len(rs.meta))
+    s = D.PosStratifiedPKSampler(rs.meta, np.arange(len(rs)), np.random.default_rng(0), P=8, K=2, balanced=True)
+    for _ in range(5):
+        idx, _ = s.sample()
+        assert rs.meta.iloc[idx]["nfl_position"].nunique() == 1
+
+
+def test_sinkhorn_permutation_equivariant_and_topk():
+    rng = np.random.default_rng(0)
+    S = rng.normal(size=(10, 10))
+    p = rng.permutation(10)
+    q = rng.permutation(10)
+    np.testing.assert_allclose(M.sinkhorn(S[np.ix_(p, q)]), M.sinkhorn(S)[np.ix_(p, q)], atol=1e-6)
+    pe = np.array([[1.0, 0.0], [0.0, 1.0]])
+    ge = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]])
+    assert np.isclose(M.top_k_similarity(pe, ge, k=1), 1.0)

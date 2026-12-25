@@ -9,6 +9,19 @@ from . import metrics as M
 from .model import embed_routes
 
 
+def development_routes(checkpoint):
+    """Recreate the checkpoint's game split and reject fits that saw the probe routes.
+
+    Legacy development checkpoints recorded the selection metric, whereas
+    legacy full-data fits only recorded tag and epoch.
+    """
+    meta = checkpoint.get("meta", {})
+    if meta.get("final", "selection" not in meta):
+        raise ValueError("Held-out game evaluation requires a development checkpoint, not a full-data fit")
+    rs = D.load_game_population_set()
+    return D.disjoint_games(rs) if meta.get("strict_games") else rs
+
+
 def _unit(v):
     return v / np.linalg.norm(v)
 
@@ -46,11 +59,11 @@ def game_val_metrics(model, rs, stats, device, players):
             blocks.append(M.column_center(P @ G.T))
     within = M.pooled_auc(blocks)[0] if blocks else np.nan
 
-    # (b) teammate AUC: true prototype vs each teammate's (same team + season), raw cosine
+    # (b) teammate AUC: true prototype vs each same-position teammate's (same team + season + pos_group), raw cosine
     pairs = set()
     for ids in meta.groupby(["team_abbr", "season"])["nfl_id"].unique():
         ids = [int(i) for i in ids if int(i) in probes]
-        pairs.update((a, b) for a in ids for b in ids if a != b)
+        pairs.update((a, b) for a in ids for b in ids if a != b and key[a][1] == key[b][1])
     wins = []
     for a, b in pairs:
         sa, sb = probes[a] @ protos[a], probes[a] @ protos[b]

@@ -1,7 +1,7 @@
 """Development gates (§6.3), game data + TE/FORTY combine only -> work/results/dev_results.json
 
   python -m src.dev_eval                       # G1 + G2/G2b using the selected tuning checkpoint
-  python -m src.dev_eval --checkpoint PATH     # G2 for a specific checkpoint
+  python -m src.dev_eval --checkpoint PATH     # Game-only G2 report, separate from the official gates
 """
 import argparse
 import json
@@ -12,8 +12,8 @@ from . import config as C
 from . import data as D
 from . import prep_combine
 from .model import get_device, load_checkpoint
-from .utils import log_run, now, write_json
-from .validation import game_val_metrics
+from .utils import jsonable, log_run, now, write_json
+from .validation import development_routes, game_val_metrics
 
 
 def _q(x, qs):
@@ -43,7 +43,7 @@ def g1():
 def g2(checkpoint):
     device = get_device()
     model, ck = load_checkpoint(checkpoint, device)
-    m = game_val_metrics(model, D.load_game_population_set(), ck["stats"], device, D.load_players())
+    m = game_val_metrics(model, development_routes(ck), ck["stats"], device, D.load_players())
     ok = (m["within_auc"] >= C.G2_WITHIN_AUC) and (m["teammate_auc"] == m["teammate_auc"]) and (m["teammate_auc"] >= C.G2_TEAMMATE_AUC)
     return m, bool(ok)
 
@@ -56,8 +56,19 @@ def main(argv=None):
     if ckpt is None:
         sel = json.loads((C.MODELS / "selection.json").read_text())
         ckpt = C.MODELS / f"{sel['tag']}.pt"
-    g1_res, g1_ok = g1()
     g2_res, g2_ok = g2(ckpt)
+    if a.checkpoint is not None:
+        # A candidate checkpoint must not replace the selected model's gate results.
+        res = {"when": now(), "checkpoint": str(ckpt), "g2": g2_res, "g2_pass": g2_ok}
+        C.RESULTS.mkdir(parents=True, exist_ok=True)
+        path = C.RESULTS / f"game_eval_{now().replace(':', '')}.json"
+        with path.open("x") as out:
+            json.dump(jsonable(res), out, indent=2, allow_nan=False)
+        log_run("game_eval", f"{path.name} {ckpt} within={g2_res['within_auc']:.3f} "
+                             f"teammate={g2_res['teammate_auc']:.3f}")
+        print(json.dumps(jsonable(res), indent=2))
+        return
+    g1_res, g1_ok = g1()
     res = {"when": now(), "checkpoint": str(ckpt), "g1": g1_res, "g1_pass": g1_ok, "g2": g2_res, "g2_pass": g2_ok}
     write_json(C.RESULTS / "dev_results.json", res)
     log_run("dev_eval", f"G1={'PASS' if g1_ok else 'FAIL'} G2={'PASS' if g2_ok else 'FAIL'} "

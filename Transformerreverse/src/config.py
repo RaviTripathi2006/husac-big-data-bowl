@@ -23,6 +23,11 @@ DT = 0.1                      # s per frame (10 Hz in both sources)
 DT_TOL_MS = 5                 # allowed frame-spacing jitter
 SG_WINDOW = 5                 # Savitzky-Golay window, frames (0.5 s)
 SG_POLY = 2
+SG_JERK_WINDOW = 7            # Savitzky-Golay window for jerk/curvature (D10)
+SG_JERK_POLY = 3
+JERK_CLIP = 50.0              # yd/s^3
+CURV_CLIP = 5.0               # 1/yd
+N_FEAT_JERK = 14
 RELEASE_SPEED = 3.0           # yd/s held for RELEASE_FRAMES = a real release
 RELEASE_FRAMES = 3
 STILL_SPEED = 0.75            # yd/s; onset = last frame below this before the release
@@ -56,6 +61,8 @@ MIN_GAME_ROUTES = 30          # counted AFTER preprocessing drops
 ROUTE_DRILL_SQL = "(drill_name LIKE '%ROUTE%' OR drill_name LIKE '%FADE%' OR drill_name = 'SPEED_OUT_LEFT')"
 
 # ---------------------------------------------------------------- §5.2 encoder
+ARCH = "ecapa"                # "ecapa" (D10, current) | "transformer" (legacy)
+ECAPA_CHANNELS = 128
 D_MODEL = 128
 N_LAYERS = 4
 N_HEADS = 4
@@ -84,6 +91,11 @@ TEAMMATE_FRAC = 0.5           # >= this share of batch players arrive in teammat
 MIN_PAIR_PLAYERS = 8          # a route-type pair is usable if this many players qualify
 TUNE_GRID = {"layers": (2, 4), "tau": (0.07, 0.1), "lr": (3e-4, 1e-3)}
 FINAL_SEEDS = (0, 1, 2, 3, 4)
+FINAL_MODEL_PREFIX = "ecapa_final_seed"
+ENSEMBLE_PREFIXES = ("ecapa_final_seed", "final_seed")  # D11: ECAPA-1D + Transformer 2-family ensemble
+GALLERY_TOP_K = 10            # D11: set-to-set top-k gallery matching per probe route
+SINKHORN_TAU = 0.15           # D11: entropic optimal-transport calibration temperature
+SINKHORN_ITERS = 15
 VAL_FRAC = 0.2
 VAL_MIN_GAMES = 5
 VAL_PROBE_ROUTES = 10

@@ -10,6 +10,30 @@ def column_center(S):
     return S - S.mean(axis=0, keepdims=True)
 
 
+def z_score_matrix(S):
+    """Standardize a score matrix to zero mean and unit SD for scale-free ensemble blending."""
+    S = np.asarray(S, dtype=np.float64)
+    return (S - S.mean()) / (S.std() + 1e-9)
+
+
+def top_k_similarity(probe_embs, gallery_embs, k=C.GALLERY_TOP_K):
+    """Set-to-set score: mean over probe routes of the top-k closest routes in the candidate gallery."""
+    sim = np.asarray(probe_embs, dtype=np.float64) @ np.asarray(gallery_embs, dtype=np.float64).T
+    kk = min(int(k), sim.shape[1])
+    return float(np.partition(sim, -kk, axis=1)[:, -kk:].mean())
+
+
+def sinkhorn(S, tau=C.SINKHORN_TAU, iters=C.SINKHORN_ITERS):
+    """Entropic optimal-transport calibration: doubly-stochastic log-matrix (permutation-equivariant)."""
+    Z = z_score_matrix(S)
+    A = Z / float(tau)
+    P = np.exp(A - A.max(axis=1, keepdims=True))
+    for _ in range(int(iters)):
+        P /= P.sum(axis=1, keepdims=True) + 1e-12
+        P /= P.sum(axis=0, keepdims=True) + 1e-12
+    return np.log(P + 1e-12)
+
+
 def rank_matrix(S):
     """R[i, c] = normalized rank of candidate c in probe row i: 0 = best, 1 = worst, ties count half."""
     S = np.asarray(S, dtype=np.float64)

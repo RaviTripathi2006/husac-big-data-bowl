@@ -15,6 +15,7 @@ from . import metrics as M
 from . import prep_combine
 from .model import embed_routes, get_device, load_checkpoint
 from .utils import log_run
+from .validation import development_routes
 
 MIN_TYPE_ROUTES = 5
 # TE combine drill -> closest game route_ran label (fixed before looking at TE results)
@@ -62,7 +63,7 @@ def main(argv=None):
     device = get_device()
     model, ck = load_checkpoint(a.checkpoint, device)
     players = D.load_players()
-    rs = D.load_game_population_set()
+    rs = development_routes(ck)
     pid, rt, split = (rs.meta[c].to_numpy() for c in ("nfl_id", "route_ran", "split"))
     tr, va = np.flatnonzero(split == "train"), np.flatnonzero(split == "val")
     E_tr = embed_routes(model, rs, tr, ck["stats"], device)
@@ -90,6 +91,10 @@ def main(argv=None):
 
     if a.te:
         comb, _ = prep_combine.prepare("TE")
+        if ck["meta"].get("strict_games"):
+            # The separate rehearsal always uses the full gallery of eligible game routes.
+            rs = D.load_game_population_set()
+            pid, rt = (rs.meta[c].to_numpy() for c in ("nfl_id", "route_ran"))
         g_all = np.arange(len(rs))
         E_all = embed_routes(model, rs, g_all, ck["stats"], device)
         ov_all, ty_all = profiles(E_all, pid, rt)

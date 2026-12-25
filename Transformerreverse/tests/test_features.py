@@ -102,3 +102,16 @@ def test_release_angle_matches_direction(theta):
     xy, t = synth_route(theta=theta)
     ang = F.analyze(xy, t, 0, len(xy) - 1)["release_angle"]
     assert np.cos(ang - theta) > 0.95
+
+
+def test_jerk_features_invariance_and_mirror():
+    xy, t = synth_route()
+    onset = F.analyze(xy, t, 0, len(xy) - 1)["onset"]
+    a = F.make_example(xy, onset, jerk=True)
+    assert a.shape == (C.WINDOW, C.N_FEAT_JERK) and np.isfinite(a).all()
+    xy2 = _rotate(xy, 1.7, about=(20, -5)) + np.array([-4.0, 9.0])
+    onset2 = F.analyze(xy2, t, 0, len(xy2) - 1)["onset"]
+    np.testing.assert_allclose(a, F.make_example(xy2, onset2, jerk=True), atol=1e-5)
+    reflected = xy * np.array([1.0, -1.0])
+    np.testing.assert_allclose(F.make_example(reflected, onset, jerk=True),
+                               F.make_example(xy, onset, mirror=True, jerk=True), atol=1e-5)

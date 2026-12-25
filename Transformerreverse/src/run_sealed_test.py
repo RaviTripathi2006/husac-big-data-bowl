@@ -24,6 +24,20 @@ def _square_blocks(probes, protos, by_class):
     return {c: np.stack([probes[p] for p in ps]) @ np.stack([protos[p] for p in ps]).T for c, ps in by_class.items()}
 
 
+def _top_k_blocks(Ec, c_pid, Eg, g_pid, by_class, k=C.GALLERY_TOP_K):
+    out = {}
+    for c, ps in by_class.items():
+        n = len(ps)
+        S = np.zeros((n, n), dtype=np.float64)
+        p_embs = [Ec[c_pid == p] for p in ps]
+        g_embs = [Eg[g_pid == p] for p in ps]
+        for i, pe in enumerate(p_embs):
+            for j, ge in enumerate(g_embs):
+                S[i, j] = M.top_k_similarity(pe, ge, k=k)
+        out[c] = S
+    return out
+
+
 def _test(blocks):
     blocks = list(blocks)
     auc, p, _ = M.permutation_test(blocks)
@@ -34,13 +48,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", required=True, choices=["TE", "WR"])
     ap.add_argument("--confirm-one-shot", action="store_true")
-    ap.add_argument("--checkpoints", nargs="+", help="TE practice only: model files to use instead of the 5 final seeds")
+    ap.add_argument("--checkpoints", nargs="+", help="TE practice only: model files to use instead of the final ensemble")
     a = ap.parse_args(argv)
     set_name, freeze = a.set, None
     if a.checkpoints and set_name == "WR":
-        raise SystemExit("The WR test always uses the 5 frozen final models; --checkpoints is for TE practice only.")
-    ckpt_paths = [C.ROOT / p if not str(p).startswith("/") else p for p in a.checkpoints] if a.checkpoints \
-        else [C.MODELS / f"final_seed{s}.pt" for s in C.FINAL_SEEDS]
+        raise SystemExit("The WR test always uses the frozen final models; --checkpoints is for TE practice only.")
+    if a.checkpoints:
+        family_ckpts = {"custom": [C.ROOT / p if not str(p).startswith("/") else p for p in a.checkpoints]}
+    else:
+        family_ckpts = {pref: [C.MODELS / f"{pref}{s}.pt" for s in C.FINAL_SEEDS] for pref in C.ENSEMBLE_PREFIXES}
+    ckpt_paths = [p for ps in family_ckpts.values() for p in ps]
     out_path = C.RESULTS / f"results_{set_name}.json"
 
     if set_name == "WR":
@@ -82,26 +99,39 @@ def main(argv=None):
     print(f"[{set_name}] players per class: { {c: len(ps) for c, ps in by_class.items()} }  "
           f"combine reps={len(c_rows)}  gallery routes={len(g_rows)}")
 
-    # ---- embeddings, 5 seeds
+    # ---- embeddings, 2-family ensemble with top-k set matching + Sinkhorn (D11)
     device = get_device()
-    seed_S, seed_S5, seed_drill = [], [], []
-    for path in ckpt_paths:
-        model, ck = load_checkpoint(path, device)
-        Eg = embed_routes(model, game, g_rows, ck["stats"], device)
-        Ec = embed_routes(model, comb, c_rows, ck["stats"], device)
-        protos, probes = D.player_means(Eg, g_pid), D.player_means(Ec, c_pid)
-        seed_S.append(_square_blocks(probes, protos, by_class))
-        protos_r = D.player_means(Eg[rookie], g_pid[rookie])
-        seed_S5.append(_square_blocks(probes, protos_r, by_class_s5))
-        drill = {}
-        for d in np.unique(c_drill):
-            pr = D.player_means(Ec[c_drill == d], c_pid[c_drill == d])
-            drill[d] = {c: (np.stack([pr[p] for p in ps if p in pr]) @ np.stack([protos[q] for q in ps]).T,
-                            [ps.index(p) for p in ps if p in pr]) for c, ps in by_class.items() if any(p in pr for p in ps)}
-        seed_drill.append(drill)
+    fam_S, fam_S5, seed_S, seed_drill = {}, {}, [], []
+    for fam, paths in family_ckpts.items():
+        f_S, f_S5 = [], []
+        for path in paths:
+            model, ck = load_checkpoint(path, device)
+            Eg = embed_routes(model, game, g_rows, ck["stats"], device)
+            Ec = embed_routes(model, comb, c_rows, ck["stats"], device)
+            blk = _top_k_blocks(Ec, c_pid, Eg, g_pid, by_class)
+            f_S.append(blk)
+            seed_S.append(blk)
+            f_S5.append(_top_k_blocks(Ec, c_pid, Eg[rookie], g_pid[rookie], by_class_s5))
+            drill = {}
+            for d in np.unique(c_drill):
+                dm = c_drill == d
+                drill[d] = {}
+                for c, ps in by_class.items():
+                    present = [p for p in ps if np.any(c_pid[dm] == p)]
+                    if not present:
+                        continue
+                    Sd = np.zeros((len(present), len(ps)), dtype=np.float64)
+                    for i, p in enumerate(present):
+                        pe = Ec[dm & (c_pid == p)]
+                        for j, q in enumerate(ps):
+                            Sd[i, j] = M.top_k_similarity(pe, Eg[g_pid == q])
+                    drill[d][c] = (Sd, [ps.index(p) for p in present])
+            seed_drill.append(drill)
+        fam_S[fam] = {c: np.mean([sd[c] for sd in f_S], axis=0) for c in by_class}
+        fam_S5[fam] = {c: np.mean([sd[c] for sd in f_S5], axis=0) for c in by_class_s5}
 
-    S = {c: np.mean([sd[c] for sd in seed_S], axis=0) for c in by_class}
-    blocks = {c: M.column_center(S[c]) for c in by_class}
+    S = {c: np.mean([M.z_score_matrix(fam_S[f][c]) for f in fam_S], axis=0) for c in by_class}
+    blocks = {c: M.sinkhorn(S[c]) for c in by_class}
 
     # ---- §7 primary
     prim = _test(blocks.values())
@@ -114,7 +144,7 @@ def main(argv=None):
     for d in seed_drill[0]:
         ranks = []
         for c in seed_drill[0][d]:
-            Sd = M.column_center(np.mean([sd[d][c][0] for sd in seed_drill], axis=0))
+            Sd = M.column_center(np.mean([M.z_score_matrix(sd[d][c][0]) for sd in seed_drill], axis=0))
             ranks.append(M.truth_ranks(Sd, seed_drill[0][d][c][1]))
         r = np.concatenate(ranks)
         s3[d] = {"auc": float(1 - r.mean()), "n": len(r)}
@@ -125,9 +155,9 @@ def main(argv=None):
     mu, sd_ = kg.mean(0), kg.std(0) + 1e-9
     kp, kq = D.player_means((kg - mu) / sd_, g_pid), D.player_means((kc - mu) / sd_, c_pid)
     s4 = _test(M.column_center(b) for b in _square_blocks(kq, kp, by_class).values())
-    S5 = {c: np.mean([sd[c] for sd in seed_S5], axis=0) for c in by_class_s5}
-    s5 = _test(M.column_center(b) for b in S5.values()) if S5 else None
-    s6 = [float(M.pooled_auc([M.column_center(sd[c]) for c in by_class])[0]) for sd in seed_S]
+    S5 = {c: np.mean([M.z_score_matrix(fam_S5[f][c]) for f in fam_S5], axis=0) for c in by_class_s5}
+    s5 = _test(M.sinkhorn(b) for b in S5.values()) if S5 else None
+    s6 = [float(M.pooled_auc([M.sinkhorn(sd[c]) for c in by_class])[0]) for sd in seed_S]
     s7 = {k: dev.get("g2", {}).get(k) for k in ("switcher_auc", "n_switchers")}
 
     res = {"set": set_name, "when": now(), "freeze": freeze,
